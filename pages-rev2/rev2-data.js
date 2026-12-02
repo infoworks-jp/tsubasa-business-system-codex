@@ -369,14 +369,17 @@
       };
     }
 
-    function salesDate(row) {
-      const match = String(row.handwritten_note || "").match(/(\d{1,2})\/(\d{1,2})\s*売上/);
-      if (!match) return null;
+    function dateFromPassbook(row, monthDay) {
       const transaction = new Date(`${row.transaction_date}T00:00:00Z`);
       let year = transaction.getUTCFullYear();
-      const month = Number(match[1]);
+      const [month, day] = monthDay.split("/").map(Number);
       if (month > transaction.getUTCMonth() + 2) year -= 1;
-      return `${year}-${String(month).padStart(2, "0")}-${String(Number(match[2])).padStart(2, "0")}`;
+      return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+
+    function salesDate(row) {
+      const match = String(row.handwritten_note || "").match(/(\d{1,2}\/\d{1,2})\s*売上/);
+      return match ? dateFromPassbook(row, match[1]) : null;
     }
 
     function bank(scope) {
@@ -386,11 +389,28 @@
       const bankDeposits = source.bank_transactions.filter((row) =>
         number(row.deposit_amount) > 0 && /売上入金/.test(row.estimated_category || "")
       );
-      const exactSalesDates = new Set(bankDeposits.filter((row) => {
+      // A single coin deposit can cover several explicitly named business dates.
+      // Compare those dates together, keeping the original transaction intact.
+      const shared = new Map();
+      const dateUses = new Map();
+      const individual = bankDeposits.filter(row => {
+        const note = String(row.handwritten_note || "");
+        const match = note.match(/^(\d{1,2}\/\d{1,2}(?:・\d{1,2}\/\d{1,2})+)\s*売上\s*硬貨分$/);
+        if (!match) return true;
+        const dates = [...new Set(match[1].split("・").map(d => dateFromPassbook(row, d)))].sort();
+        const key = dates.join("、");
+        if (!shared.has(key)) {
+          shared.set(key, { dates, rows: [] });
+          for (const date of dates) dateUses.set(date, (dateUses.get(date) || 0) + 1);
+        }
+        shared.get(key).rows.push(row);
+        return false;
+      });
+      const exactSalesDates = new Set(individual.filter((row) => {
         const journal = dailyByDate.get(row.transaction_date);
         return journal && journal.total_sales === (number(row.deposit_amount) || 0);
       }).map((row) => row.transaction_date));
-      for (const row of bankDeposits) {
+      for (const row of individual) {
         const depositAmount = number(row.deposit_amount) || 0;
         const sameDayJournal = dailyByDate.get(row.transaction_date);
         const exactSameDay = sameDayJournal && sameDayJournal.total_sales === depositAmount;
@@ -419,6 +439,33 @@
         current.sources.push(row.source_reference || "");
         groups.set(date, current);
       }
+      const combined = [];
+      for (const [label, { dates, rows }] of shared) {
+        if (!dates.some(date => inScope(date, scope))) continue;
+        const coinTotal = rows.reduce((sum, row) => sum + number(row.deposit_amount), 0);
+        const canCompare = dates.length > 1 && dates.every(date =>
+          inScope(date, scope) && dateUses.get(date) === 1 && groups.has(date) &&
+          dailyByDate.get(date)?.total_sales >= groups.get(date).amount
+        );
+        const parts = dates.map(date => groups.get(date));
+        const expected = canCompare ? dates.reduce((sum, date) => sum + dailyByDate.get(date).total_sales, 0) : null;
+        const actual = canCompare ? parts.reduce((sum, part) => sum + part.amount, coinTotal) : null;
+        if (!canCompare || actual !== expected) {
+          for (const row of rows) unresolved.push({
+            deposit_date: row.transaction_date, sales_date: label, amount: number(row.deposit_amount),
+            daily_sales: null, difference: null, result: "まとめ入金要確認",
+            breakdown: row.handwritten_note, source: row.source_reference || ""
+          });
+          continue;
+        }
+        combined.push({
+          sales_date: label, amount: actual, daily_sales: expected, difference: 0, result: "一致",
+          deposit_date: [...new Set([...parts.flatMap(p => p.deposits), ...rows.map(r => r.transaction_date)])].sort().join("、"),
+          breakdown: [`期間合計で照合（硬貨${coinTotal.toLocaleString("ja-JP")}円は日別配分なし）`, ...parts.flatMap(p => p.notes)].join("／"),
+          source: [...new Set([...parts.flatMap(p => p.sources), ...rows.map(r => r.source_reference || "")])].join("、")
+        });
+        for (const date of dates) groups.delete(date);
+      }
       const matchedRows = [...groups.values()].sort((a, b) => a.sales_date.localeCompare(b.sales_date)).map((row) => {
         const journal = dailyByDate.get(row.sales_date);
         const expected = journal ? journal.total_sales : null;
@@ -434,7 +481,7 @@
           source: [...new Set(row.sources)].join("、")
         };
       });
-      return [...matchedRows, ...unresolved].sort((a, b) =>
+      return [...matchedRows, ...combined, ...unresolved].sort((a, b) =>
         `${a.sales_date || a.deposit_date}`.localeCompare(`${b.sales_date || b.deposit_date}`)
       );
     }
