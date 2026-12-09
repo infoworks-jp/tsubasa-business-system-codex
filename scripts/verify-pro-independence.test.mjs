@@ -13,8 +13,8 @@ function fixtures() {
   };
   for (const [index, path] of paths.entries()) {
     const phone = index === 1 ? '0459303366' : '0113748012';
-    const target = index === 1 ? 'https://jp.indeed.com/jobs?q=株式会社吏央&amp;l=神奈川県横浜市' : 'https://jp.indeed.com/viewjob?jk=0123456789abcdef';
-    pages[path] = `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', hiringOrganization: { name: '株式会社吏央' }, jobLocation: { address: { addressRegion: index === 1 ? '神奈川県' : '北海道' } }, url: `https://rio-works.com${path}`, identifier: { value: '0123456789abcdef' }, baseSalary: { value: { minValue: 11000, maxValue: 15000, unitText: 'DAY' } } })}</script><section id="apply"><a href="${target}">応募</a><a href="tel:${phone}">電話</a></section>`;
+    const target = index === 1 ? 'https://arwrk.net/recruit/rio/6037094/' : 'https://jp.indeed.com/viewjob?jk=0123456789abcdef';
+    pages[path] = `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', hiringOrganization: { name: '株式会社吏央' }, jobLocation: { address: { addressRegion: index === 1 ? '神奈川県' : '北海道' } }, url: `https://rio-works.com${path}`, identifier: { value: index === 1 ? '6037094' : '0123456789abcdef' }, baseSalary: { value: { minValue: 11000, maxValue: 15000, unitText: 'DAY' } } })}</script><section id="apply"><a href="${target}">応募</a><a href="tel:${phone}">電話</a></section>`;
   }
   for (const path of ['/recruit/sapporo-entry/', '/recruit/sapporo-experienced/']) {
     pages[path] = '<link rel="canonical" href="https://rio-works.com/recruit/sapporo/"><meta http-equiv="refresh" content="0;url=/recruit/sapporo/"><a href="/recruit/sapporo/">Moved</a>';
@@ -30,10 +30,10 @@ async function audit(pages) {
   }, (id, ok, evidence) => { result = { id, ok, evidence }; });
   return result;
 }
-test('current route graph accepts changing IDs and identifies search-only destinations', async () => {
+test('current route graph checks Sapporo Indeed and Yokohama AirWork', async () => {
   const result = await audit(fixtures());
   assert.equal(result.ok, true);
-  assert.equal(result.evidence.external[1].kind, 'search-results');
+  assert.equal(result.evidence.external[1].kind, 'job-detail');
   assert.equal(result.evidence.external[1].status, 'NOT_VERIFIED');
 });
 for (const [name, mutate] of [
@@ -41,22 +41,18 @@ for (const [name, mutate] of [
   ['missing detail page', p => { delete p[paths[0]]; }],
   ['wrong office phone', p => { p[paths[1]] = p[paths[1]].replace('tel:0459303366', 'tel:0113748012'); }],
   ['mismatched job ID', p => { p[paths[0]] = p[paths[0]].replace('jk=0123456789abcdef', 'jk=ffffffffffffffff'); }],
-  ['wrong search region', p => { p[paths[1]] = p[paths[1]].replace('l=神奈川県横浜市', 'l=北海道札幌市'); }],
+  ['wrong AirWork URL', p => { p[paths[1]] = p[paths[1]].replace('/rio/6037094/', '/rio/9999999/'); }],
+  ['missing AirWork URL', p => { p[paths[1]] = p[paths[1]].replace('https://arwrk.net/recruit/rio/6037094/', '#'); }],
 ]) test(`rejects ${name}`, async () => {
   const pages = fixtures(); mutate(pages);
   assert.equal((await audit(pages)).ok, false);
 });
 
-test('accepts the distinct Yokohama AirWork/Indeed association', async () => {
+test('requires the exact AirWork identifier in the Yokohama structured data', async () => {
   const pages = fixtures();
-  pages[paths[1]] = pages[paths[1]].replace('https://jp.indeed.com/jobs?q=株式会社吏央&amp;l=神奈川県横浜市', 'https://jp.indeed.com/viewjob?jk=781dac6412229d3f').replace('0123456789abcdef', '6037094');
-  const result = await audit(pages);
-  assert.equal(result.ok, true);
-  assert.equal(result.evidence.pages[1].identifierProvider, 'AirWork');
-  assert.equal(result.evidence.external[1].status, 'NOT_VERIFIED');
-  for (const [from, to] of [['6037094', '9999999'], ['781dac6412229d3f', 'ffffffffffffffff']]) {
-    assert.equal((await audit({ ...pages, [paths[1]]: pages[paths[1]].replace(from, to) })).ok, false);
-  }
+  assert.equal((await audit(pages)).evidence.pages[1].identifierProvider, 'AirWork');
+  pages[paths[1]] = pages[paths[1]].replace('"value":"6037094"', '"value":"9999999"');
+  assert.equal((await audit(pages)).ok, false);
 });
 for (const [name, mutate] of [
   ['old home route', p => { p['/recruit-contact.js'] = p['/recruit-contact.js'].replace("SAPPORO='/recruit/sapporo/'", "SAPPORO='/recruit/'"); }],
