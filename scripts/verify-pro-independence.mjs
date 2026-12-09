@@ -112,10 +112,9 @@ async function checkRecruitmentLinks() {
     const listingLinks = hrefs(listing);
     const jobs = [
       { path: '/recruit/sapporo/', region: '北海道', phone: '0113748012' },
-      // Public Yokohama page uses an AirWork identifier, not an Indeed job key.
-      // Keep the explicit cross-provider association; never exempt arbitrary numeric IDs.
+      // The Yokohama civil posting links directly to its Airワーク detail.
       { path: '/recruit/yokohama/', region: '神奈川県', phone: '0459303366',
-        airWorkId: '6037094', indeedKey: '781dac6412229d3f' },
+        airWorkId: '6037094' },
     ];
     // fetch follows HTTP redirects, but not HTML meta refresh. Verify legacy
     // aliases separately so neither broken bookmarks nor wrong-office redirects pass.
@@ -151,27 +150,36 @@ async function checkRecruitmentLinks() {
         if (!links.includes(`tel:${job.phone}`)) evidence.issues.push(`Wrong/missing application phone: ${job.path}`);
         const applyBox = body.match(/<section\b[^>]*id=["']apply["'][^>]*>([\s\S]*?)<\/section>/i)?.[1] || '';
         const applyLinks = hrefs(applyBox);
-        const indeed = links.filter(link => link.startsWith('https://jp.indeed.com/'));
-        const unique = [...new Set(indeed)];
-        if (unique.length !== 1 || !applyLinks.includes(unique[0]) || !applyLinks.includes(`tel:${job.phone}`)) {
-          evidence.issues.push(`Missing/inconsistent application actions: ${job.path}`);
-        }
-        for (const target of unique) {
-          const parsed = new URL(target);
-          const direct = parsed.pathname === '/viewjob' && /^[a-f0-9]{16}$/.test(parsed.searchParams.get('jk') || '');
-          const search = parsed.pathname === '/jobs' && parsed.searchParams.get('q')?.includes('株式会社吏央')
-            && parsed.searchParams.get('l')?.includes(job.region);
-          if (!direct && !search) evidence.issues.push(`Invalid application URL: ${job.path}`);
-          if (direct) {
-            const identifier = posting?.identifier?.value;
-            const key = parsed.searchParams.get('jk');
-            const matches = job.airWorkId
-              ? identifier === job.airWorkId && key === job.indeedKey
-              : identifier === key;
-            if (!matches) evidence.issues.push(`Job ID differs from configured provider association: ${job.path}`);
+        if (job.airWorkId) {
+          const target = `https://arwrk.net/recruit/rio/${job.airWorkId}/`;
+          const providerLinks = [...new Set(links.filter(link => /^https:\/\/(?:arwrk\.net|jp\.indeed\.com)\//i.test(link)))];
+          if (providerLinks.length !== 1 || providerLinks[0] !== target ||
+              !applyLinks.includes(target) || !applyLinks.includes(`tel:${job.phone}`) ||
+              posting?.identifier?.value !== job.airWorkId) {
+            evidence.issues.push(`Missing/inconsistent application actions: ${job.path}`);
           }
-          evidence.external.push({ page: job.path, url: target, kind: direct ? 'job-detail' : 'search-results',
-            status: 'NOT_VERIFIED', note: search ? 'Search results do not guarantee arrival at an individual job; the office phone is available.' : 'External job availability requires a live check; configuration PASS is not proof of application delivery.' });
+          evidence.external.push({ page: job.path, url: target, kind: 'job-detail',
+            status: 'NOT_VERIFIED', note: 'External job availability requires a live check; configuration PASS is not proof of application delivery.' });
+        } else {
+          const indeed = links.filter(link => link.startsWith('https://jp.indeed.com/'));
+          const unique = [...new Set(indeed)];
+          if (unique.length !== 1 || !applyLinks.includes(unique[0]) || !applyLinks.includes(`tel:${job.phone}`)) {
+            evidence.issues.push(`Missing/inconsistent application actions: ${job.path}`);
+          }
+          for (const target of unique) {
+            const parsed = new URL(target);
+            const direct = parsed.pathname === '/viewjob' && /^[a-f0-9]{16}$/.test(parsed.searchParams.get('jk') || '');
+            const search = parsed.pathname === '/jobs' && parsed.searchParams.get('q')?.includes('株式会社吏央')
+              && parsed.searchParams.get('l')?.includes(job.region);
+            if (!direct && !search) evidence.issues.push(`Invalid application URL: ${job.path}`);
+            if (direct) {
+              const identifier = posting?.identifier?.value;
+              const key = parsed.searchParams.get('jk');
+              if (identifier !== key) evidence.issues.push(`Job ID differs from configured provider association: ${job.path}`);
+            }
+            evidence.external.push({ page: job.path, url: target, kind: direct ? 'job-detail' : 'search-results',
+              status: 'NOT_VERIFIED', note: search ? 'Search results do not guarantee arrival at an individual job; the office phone is available.' : 'External job availability requires a live check; configuration PASS is not proof of application delivery.' });
+          }
         }
         evidence.pages.push({ url, finalUrl: response.url, httpStatus: response.status, title: posting?.title,
           jobIdentifier: posting?.identifier?.value, identifierProvider: job.airWorkId ? 'AirWork' : 'Indeed', salary: posting?.baseSalary?.value, phone: job.phone });
@@ -268,7 +276,7 @@ const report = {
   overall: results.every(result => result.status === 'PASS') ? 'PASS' : 'FAIL',
   limitations: [
     'Recruitment email delivery is not tested because that would send a real external message.',
-    'Indeed responses with JobPosting data are checked for employer, region and salary. Blocked/unstructured responses remain NOT_VERIFIED; search URLs do not guarantee an individual job.',
+    'Indeed and Airワーク responses with JobPosting data are checked for employer, region and salary. Blocked/unstructured responses remain NOT_VERIFIED; search URLs do not guarantee an individual job.',
     'This verifies availability and wiring, not the semantic correctness of every business-data row.',
   ],
   results,
