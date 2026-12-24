@@ -96,7 +96,14 @@
       }))
       .sort((a, b) => a.business_date.localeCompare(b.business_date));
 
-    const months = [...new Set(daily.map((row) => monthOf(row.business_date)))].sort();
+    const bankSales = source.daily_journal
+      .filter(row => row.status === "bank_verified" || row.status === "bank_provisional")
+      .map(row => ({date: row.business_date, amount: number(row.sales_total), status: row.status, notes: row.notes}))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const months = [...new Set([
+      ...daily.map(row => monthOf(row.business_date)),
+      ...bankSales.map(row => monthOf(row.date))
+    ])].sort();
     const dailyById = new Map(daily.map((row) => [row.id, row]));
     const masterById = new Map(source.product_master.map((row) => [row.id, row]));
 
@@ -210,7 +217,8 @@
       // Missing rows must not disappear from the completeness denominator.
       // Mondays without a journal remain planned closures, never invented zero sales.
       const today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
-      const registeredDates = new Set(rows.map(row => row.business_date));
+      const bankRows = bankSales.filter(row => inScope(row.date, scope));
+      const registeredDates = new Set([...rows.map(row => row.business_date), ...bankRows.map(row => row.date)]);
       const awaitingSourceSet = new Set(source.documents.filter(d => d.document_type === "receipt_delivery_status" && d.verification_status === "awaiting_source").map(d => d.business_date));
       const awaitingSourceDates = [];
       const missingBusinessDates = [];
@@ -311,7 +319,7 @@
       const missingHourlyDates = absentHourlyDates.concat(hourlyMismatchDates);
       const missingDocumentDates = operatingDetails.filter((row) => !row.document_match).map((row) => row.date);
       const missingRetainedSourceDates = operatingDetails.filter((row) => !row.retained_document_match).map((row) => row.date);
-      const matched = productComplete && hourlySafe && documentComplete && retentionComplete && pending === 0 && missingBusinessDates.length === 0 && awaitingSourceDates.length === 0 && unresolvedDateRows.length === 0;
+      const matched = bankRows.length === 0 && productComplete && hourlySafe && documentComplete && retentionComplete && pending === 0 && missingBusinessDates.length === 0 && awaitingSourceDates.length === 0 && unresolvedDateRows.length === 0;
       const productRegisteredDays = operatingDetails.filter((row) => row.product_rows > 0).length;
       const registeredProductTotal = operatingDetails
         .filter((row) => row.product_rows > 0 && row.products !== null)
@@ -325,6 +333,9 @@
       };
       return {
         daily: dailyTotal,
+        bank_sales: bankRows,
+        bank_verified_total: bankRows.filter(row => row.status === "bank_verified").reduce((sum, row) => sum + row.amount, 0),
+        bank_provisional_total: bankRows.filter(row => row.status === "bank_provisional").reduce((sum, row) => sum + row.amount, 0),
         products: productTotal,
         registered_product_total: productRegisteredDays ? registeredProductTotal : null,
         product_breakdown_pending_total: productBreakdownPendingTotal,
